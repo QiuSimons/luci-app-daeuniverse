@@ -21,7 +21,10 @@ function loadScript(src) {
 		s.src = src;
 		s.async = false;
 		s.onload = function() { resolve(); };
-		s.onerror = function() { reject(new Error('Failed to load ' + src)); };
+		s.onerror = function() {
+			if (s.parentNode) s.parentNode.removeChild(s);
+			reject(new Error('Failed to load ' + src));
+		};
 		document.head.appendChild(s);
 	});
 }
@@ -368,6 +371,9 @@ function initCodeMirror(textarea, onSaveCallback, showNotification) {
 		}
 
 		return editor;
+	}).catch(function(err) {
+		delete textarea.dataset.cmInitialized;
+		throw err;
 	});
 }
 
