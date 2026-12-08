@@ -137,106 +137,32 @@ function preloadCodeMirror() {
 }
 
 function formatEditor(ed) {
+	var lines = ed.getValue().split('\n');
+	for (var i = 0; i < lines.length; i++) {
+		var quote = '', escaped = false;
+		for (var j = 0; j < lines[i].length; j++) {
+			var ch = lines[i].charAt(j);
+			if (quote) {
+				if (escaped) escaped = false;
+				else if (ch === '\\') escaped = true;
+				else if (ch === quote) quote = '';
+			} else if (ch === '#') {
+				break;
+			} else if (ch === '"' || ch === "'") {
+				quote = ch;
+			}
+		}
+		// Indentation inside a multiline string is part of its value.
+		if (quote) return false;
+	}
 	ed.operation(function() {
 		var cursor = ed.getCursor();
-		var content = ed.getValue();
-
-		var exprPrefixes = [
-			'geosite', 'geoip', 'keyword', 'full', 'suffix', 'regex', 'domain',
-			'pname', 'subtag', 'name', 'mac', 'dip', 'sip', 'dport', 'sport',
-			'l4proto', 'ipversion_prefer', 'fallback', 'qtype', 'qname',
-			'upstream', 'ip', 'tag', 'inlist'
-		];
-		var exprRegex = new RegExp('\\b(' + exprPrefixes.join('|') + ')\\s*:\\s*', 'g');
-
-		var formatCodeSegment = function(str) {
-			str = str.replace(/\s*->\s*/g, ' -> ');
-			str = str.replace(/\s*&&\s*/g, ' && ');
-			str = str.replace(/([^\s])\s*\{/g, '$1 {');
-			str = str.replace(/\s*,\s*/g, ', ');
-			str = str.replace(exprRegex, '$1: ');
-			return str;
-		};
-
-		var formatLineCode = function(lineStr) {
-			lineStr = lineStr.replace(/^(\s*[a-zA-Z0-9_-]+)\s*:\s*(\S.*)$/, '$1: $2');
-			lineStr = lineStr.replace(/^(\s*[a-zA-Z0-9_-]+)\s*:\s*$/, '$1:');
-
-			var out = '';
-			var seg = '';
-			var inQuote = '';
-			var escaped = false;
-			for (var j = 0; j < lineStr.length; j++) {
-				var ch = lineStr.charAt(j);
-				if (inQuote) {
-					out += ch;
-					if (escaped) {
-						escaped = false;
-					} else if (ch === '\\') {
-						escaped = true;
-					} else if (ch === inQuote) {
-						inQuote = '';
-					}
-					continue;
-				}
-				if (ch === "'" || ch === '"') {
-					out += formatCodeSegment(seg) + ch;
-					seg = '';
-					inQuote = ch;
-					continue;
-				}
-				if (ch === '#') {
-					var formattedSeg = formatCodeSegment(seg);
-					if (formattedSeg.length > 0 && !/\s$/.test(formattedSeg)) {
-						formattedSeg += ' ';
-					}
-					out += formattedSeg + lineStr.slice(j).trimEnd();
-					seg = '';
-					return out.trimEnd();
-				}
-				seg += ch;
-			}
-			out += formatCodeSegment(seg);
-			return out.trimEnd();
-		};
-
-		var lines = content.split('\n');
-		var formattedLines = lines.map(function(line) {
-			var trimmed = line.trim();
-			if (!trimmed) {
-				return '';
-			}
-
-			if (trimmed.startsWith('#')) {
-				var afterComment = trimmed.slice(1);
-
-				var kvMatch = afterComment.match(/^(\s*)([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
-				if (kvMatch) {
-					var space = kvMatch[1];
-					var key = kvMatch[2];
-					var val = kvMatch[3].trim();
-					return (line.match(/^\s*/)[0] + '#' + space + key + ': ' + val).trimEnd();
-				}
-
-				if (afterComment.indexOf('->') !== -1 || afterComment.indexOf('&&') !== -1) {
-					var leadingWs = line.match(/^\s*/)[0];
-					var formattedCommentCode = formatLineCode(afterComment);
-					return (leadingWs + '#' + (afterComment.startsWith(' ') ? ' ' : '') + formattedCommentCode.trim()).trimEnd();
-				}
-
-				return line.trimEnd();
-			}
-
-			return formatLineCode(line);
-		});
-
-		ed.setValue(formattedLines.join('\n'));
-
-		for (var i = 0; i < ed.lineCount(); i++) {
-			ed.indentLine(i, 'smart');
+		for (var i = 0; i < lines.length; i++) {
+			if (/\S/.test(lines[i])) ed.indentLine(i, 'smart');
 		}
 		ed.setCursor(cursor);
 	});
+	return true;
 }
 
 function bindCodeMirrorToMap(m, onSaveCallback, showNotification) {
@@ -315,7 +241,10 @@ function initCodeMirror(textarea, onSaveCallback, showNotification) {
 			'class': 'btn cbi-button cm-format-btn',
 			'click': function() {
 				try {
-					formatEditor(editor);
+					if (formatEditor(editor) === false) {
+						showNotification(null, E('p', _('Indentation left unchanged: multiline or incomplete string.')), 'warning');
+						return;
+					}
 					syncTextarea();
 					formatBtn.textContent = '\u2713 ' + _('Formatted');
 					formatBtn.classList.add('cbi-button-positive');
