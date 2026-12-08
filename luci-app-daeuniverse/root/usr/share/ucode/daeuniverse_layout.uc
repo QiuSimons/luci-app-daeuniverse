@@ -197,6 +197,22 @@ function append_section(output, text) {
 	if (!length(section)) return output;
 	return length(output) ? output + "\n" + section : section;
 }
+function indent_sections(text) {
+	let lines = split(text, "\n"), depth = 0, output = [];
+	for (let _, line in lines) {
+		let content = replace(line, /^[ \t]+/, ""), ts = tokens(line, false);
+		if (!length(content)) { push(output, line); continue; }
+		let level = max(0, depth - (substr(content, 0, 1) == "}" ? 1 : 0)), padding = "";
+		for (let i = 0; i < level; i++) padding += "    ";
+		push(output, padding + content);
+		for (let _, token in ts) {
+			if (token.raw == "{") depth++;
+			else if (token.raw == "}") depth = max(0, depth - 1);
+		}
+	}
+	return join("\n", output);
+}
+
 function inspect(s) {
 	let inline = false, misplaced = false, api_dirty = false, count = 0;
 	for (let _, doc in s.docs) for (let _, block in doc.parsed.blocks) {
@@ -371,6 +387,7 @@ export function convert_honk_layout(mode) {
 		output[MAIN] = main + (length(main) && substr(main, -1) != "\n" ? "\n" : "");
 		let changes = [];
 		for (let path, text in output) {
+			if (path != API) text = output[path] = indent_sections(text);
 			if (!s.active[path] && !(path in s.original)) s.original[path] = read_source(path, true);
 			if (!s.active[path] && s.original[path] != null && length(s.original[path]))
 				fail("unreferenced_output", "An unreferenced output is nonempty; move or reconcile it before conversion: " + path);
