@@ -253,40 +253,26 @@ function checked_write(path, text) {
 		fail("backup_failed", "Unable to write and verify a private layout backup");
 }
 function backup_inventory(dir) {
-	if (lstat(dir)?.type != "directory" || realpath(dir) != dir)
+	let directory = lstat(dir);
+	if (directory?.type != "directory" || realpath(dir) != dir)
 		fail("unsafe_backup", "Unsafe layout backup directory; inspect manually: " + dir);
-	let names = lsdir(dir), allowed = { "manifest.json": true }, bytes = 0;
-	let info = lstat(dir + "/manifest.json"), modified = info?.mtime, manifest;
-	if (!names || info?.type != "file" || realpath(dir + "/manifest.json") != dir + "/manifest.json" || info.size > 65536)
-		fail("unsafe_backup", "Invalid layout backup manifest; inspect manually: " + dir);
-	try { manifest = json(readfile(dir + "/manifest.json")); }
-	catch (e) { fail("unsafe_backup", "Unreadable layout backup manifest; inspect manually: " + dir); }
-	if (manifest?.version != 1 || manifest.entry != MAIN ||
-		(manifest.mode != "merge" && manifest.mode != "split") || type(manifest.files) != "array" ||
-		!length(manifest.files) || length(manifest.files) > 68 || type(manifest.changed) != "array")
-		fail("unsafe_backup", "Unrecognized layout backup manifest; inspect manually: " + dir);
-	let paths = {};
-	for (let _, item in manifest.files) {
-		if (type(item.path) != "string" || (item.path != MAIN &&
-			(index(item.path, ROOT + "/config.d/") != 0 || !match(substr(item.path, length(ROOT + "/config.d/")), /^[A-Za-z0-9_-]+\.dae$/))) || paths[item.path] ||
-			(item.existed !== true && item.existed !== false) ||
-			(item.existed ? (type(item.backup) != "string" || !match(item.backup, /^original-[0-9]+$/) || allowed[item.backup]) : item.backup != null))
-			fail("unsafe_backup", "Invalid layout backup file list; inspect manually: " + dir);
-		paths[item.path] = true;
-		if (item.existed) allowed[item.backup] = true;
-	}
-	// Older backups may contain a success marker.
-	if (lstat(dir + "/success")) allowed.success = true;
+	let names = lsdir(dir), bytes = 0, sequence = 0, modified = directory.mtime;
+	if (!names) fail("unsafe_backup", "Unable to inspect layout backup: " + dir);
 	for (let _, name in names) {
-		info = lstat(dir + "/" + name);
-		if (!allowed[name] || info?.type != "file" || realpath(dir + "/" + name) != dir + "/" + name)
+		let info = lstat(dir + "/" + name);
+		if (info?.type != "file" || realpath(dir + "/" + name) != dir + "/" + name)
 			fail("unsafe_backup", "Unexpected layout backup contents; inspect manually: " + dir);
 		bytes += info.size;
+		if (name == "manifest.json") modified = info.mtime;
+		if (name == "manifest.json" && info.size <= 65536) {
+			try {
+				let manifest = json(readfile(dir + "/" + name));
+				if (type(manifest?.sequence) == "int" && manifest.sequence > 0)
+					sequence = manifest.sequence;
+			} catch (e) {}
+		}
 	}
-	if (length(names) != length(keys(allowed)))
-		fail("unsafe_backup", "Incomplete layout backup; inspect manually: " + dir);
-	return { dir: dir, names: names, bytes: bytes, modified: modified,
-		sequence: type(manifest.sequence) == "int" ? manifest.sequence : 0 };
+	return { dir: dir, names: names, bytes: bytes, modified: modified, sequence: sequence };
 }
 // Check directory contents before deleting backup files.
 function remove_backup(dir, allowed) {
