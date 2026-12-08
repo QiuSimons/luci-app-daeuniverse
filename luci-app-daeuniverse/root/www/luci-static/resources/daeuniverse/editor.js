@@ -100,21 +100,19 @@ function ensureCodeMirror() {
 	loadStyle(L.resource('daeuniverse/addon/fold/foldgutter.css'));
 	ensureEditorStyles();
 
-	if (window.CodeMirror && window.CodeMirror.modes && window.CodeMirror.modes.dae) {
-		_cmPromise = Promise.resolve(window.CodeMirror);
-		return _cmPromise;
-	}
-
 	_cmPromise = loadScript(L.resource('daeuniverse/lib/codemirror.js'))
 		.then(function() {
-			return Promise.all([
+			return Promise.allSettled([
 				loadScript(L.resource('daeuniverse/addon/edit/matchbrackets.js')),
 				loadScript(L.resource('daeuniverse/addon/edit/closebrackets.js')),
 				loadScript(L.resource('daeuniverse/addon/fold/foldcode.js')),
 				loadScript(L.resource('daeuniverse/addon/fold/foldgutter.js')),
 				loadScript(L.resource('daeuniverse/addon/fold/indent-fold.js')),
 				loadScript(L.resource('daeuniverse/mode/dae/dae.js'))
-			]);
+			]).then(function(results) {
+				var failed = results.find(function(result) { return result.status === 'rejected'; });
+				if (failed) throw failed.reason;
+			});
 		})
 		.then(function() {
 			return window.CodeMirror;
