@@ -146,13 +146,15 @@ if command -v readelf >/dev/null 2>&1; then
 fi
 
 # bindgen needs the target's headers, not the host's.
-export BINDGEN_EXTRA_CLANG_ARGS="$(
+BINDGEN_EXTRA_CLANG_ARGS="$(
   zig cc -target "$ZIG_TARGET" -E -x c /dev/null -v 2>&1 |
     tr ' ' '\n' |
     awk '/^-triple$/ { getline; printf "--target=%s ", $0 }
          /^-isystem$/ { getline; printf "-isystem %s ", $0 }
          /^-D$/ { getline; if ($0 != "_DEBUG") printf "-D%s ", $0 }'
 )"
+
+export BINDGEN_EXTRA_CLANG_ARGS
 
 # Inherited target linkers override cargo-zigbuild and break musl CRT linking.
 unset "CARGO_TARGET_$(printf '%s' "$RUST_TARGET" | tr 'a-z-' 'A-Z_')_LINKER"

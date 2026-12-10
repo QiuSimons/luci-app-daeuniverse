@@ -15,6 +15,8 @@ STATUS_FILE="$RUN_DIR/download.status"
 TMP_DIR=""
 STAGE_DIR=""
 COMMITTED=0
+MAX_DOWNLOAD=$((16 * 1024 * 1024))
+MAX_EXPANDED=$((64 * 1024 * 1024))
 
 [ ! -L "$RUN_DIR" ] || exit 1
 if [ ! -d "$RUN_DIR" ]; then
@@ -77,11 +79,19 @@ TARGET_DIR="$ROOT_DIR/$base"
 TMP_DIR=$(mktemp -d "$RUN_DIR/work.XXXXXX") || fail 'Cannot create private workspace'
 set_status DOWNLOADING || exit 1
 
+# Keep 1 MiB available for status, logs and filesystem metadata.
+available_kib() {
+    df -Pk "$1" | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { printf "%.0f\n", ($4 > 1024 ? $4 - 1024 : 0) }'
+}
+
 download_file() {
-    local url="$1" output="$2"
+    local url="$1" output="$2" free_kib limit="$MAX_DOWNLOAD"
+    free_kib=$(available_kib "$TMP_DIR")
+    [ -n "$free_kib" ] && [ "$free_kib" -gt 0 ] || return 1
+    if [ "$free_kib" -lt $((limit / 1024)) ]; then limit=$((free_kib * 1024)); fi
     case "$url" in https://?*) ;; *) log 'HTTPS URL required'; return 1 ;; esac
     curl -sS -f -L --proto '=https' --proto-redir '=https' \
-        --connect-timeout 15 --max-time 180 -o "$output" "$url" >> "$LOG_FILE" 2>&1
+        --max-filesize "$limit" --connect-timeout 15 --max-time 180 -o "$output" "$url" >> "$LOG_FILE" 2>&1
 }
 
 case "$DOWNLOAD_URL" in
@@ -98,6 +108,24 @@ download_file "$DOWNLOAD_URL" "$ARCHIVE_FILE" && [ -s "$ARCHIVE_FILE" ] || fail 
 set_status EXTRACTING || exit 1
 EXTRACT_DIR="$TMP_DIR/extracted"
 mkdir "$EXTRACT_DIR" || fail 'Cannot create extraction directory'
+# Return the declared payload size before writing any archive members.
+archive_bytes() {
+    LC_ALL=C awk -v field="$1" -v max="$MAX_EXPANDED" '
+        /^[-d]/ {
+            if ($field !~ /^[0-9]+$/ || ++entries > 4096) exit 1
+            total += $field
+            if (total > max) exit 1
+        }
+        END { if (!entries) exit 1; print total + 0 }
+    ' "$TMP_DIR/types"
+}
+
+check_space() {
+    local free_kib
+    free_kib=$(available_kib "$1")
+    [ -n "$free_kib" ] && [ "$free_kib" -ge "$2" ]
+}
+
 magic=$(ucode -e 'import { readfile } from "fs"; let bytes = readfile(ARGV[0], 4); if (!bytes) exit(1); print(hexenc(bytes));' -- "$ARCHIVE_FILE") || fail 'Cannot inspect archive'
 case "$magic" in
     1f8b08*)
@@ -105,6 +133,7 @@ case "$magic" in
         tar -tvzf "$ARCHIVE_FILE" > "$TMP_DIR/types" 2>> "$LOG_FILE" || fail 'Invalid tar archive'
         # BusyBox displays hard links with regular-file mode and " -> target".
         awk '(substr($0,1,1) != "-" && substr($0,1,1) != "d") || / -> / { exit 1 }' "$TMP_DIR/types" || fail 'Archive contains links or special files'
+        size_field=3
         format=tar ;;
     504b0304|504b0506)
         /usr/bin/unzip -Z -1 "$ARCHIVE_FILE" > "$TMP_DIR/names" 2>> "$LOG_FILE" &&
@@ -118,6 +147,7 @@ case "$magic" in
             }
             END { if (!count || count != expected) exit 1 }
         ' "$TMP_DIR/names" "$TMP_DIR/types" || fail 'Zip contains links, special files or unknown modes'
+        size_field=4
         format=zip ;;
     *) fail 'Unsupported archive format' ;;
 esac
@@ -126,6 +156,9 @@ awk '
     { n=split($0, parts, "/"); for (i=1;i<=n;i++) if (parts[i] == "..") exit 1; count++ }
     END { if (!count) exit 1 }
 ' "$TMP_DIR/names" || fail 'Unsafe archive member path'
+bytes=$(archive_bytes "$size_field") || fail 'Archive exceeds size or entry limit, or contains an invalid size'
+required_kib=$(( (bytes + 1023) / 1024 ))
+check_space "$EXTRACT_DIR" "$required_kib" || fail 'Insufficient space to extract dashboard'
 if [ "$format" = tar ]; then
     tar -xzf "$ARCHIVE_FILE" -C "$EXTRACT_DIR" >> "$LOG_FILE" 2>&1 || fail 'Failed to extract tar archive'
 else
@@ -140,6 +173,8 @@ if [ ! -f "$DEPLOY_SRC/index.html" ]; then
     DEPLOY_SRC=${index%/*}
 fi
 # Keep staging on the target filesystem for rename.
+# Recheck after extraction: /var/run and /etc can share a filesystem.
+check_space "$ROOT_DIR" "$required_kib" || fail 'Insufficient space to stage dashboard'
 STAGE_DIR=$(mktemp -d "$ROOT_DIR/.dashboard.XXXXXX") || fail 'Cannot create staging directory'
 mkdir "$STAGE_DIR/new" || fail 'Cannot create staged dashboard'
 cp -R "$DEPLOY_SRC/." "$STAGE_DIR/new/" || fail 'Failed to copy complete dashboard'
