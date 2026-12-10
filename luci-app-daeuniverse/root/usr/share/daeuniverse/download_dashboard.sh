@@ -8,22 +8,35 @@ fi
 TARGET_DIR="${1:-}"
 DOWNLOAD_URL="${2:-}"
 TARGET_TYPE="${3:-}"
+TASK_ID="${4:-}"
 RUN_DIR="/var/run/daeuniverse-dashboard"
 ROOT_DIR="/etc/daeuniverse"
 LOG_FILE="$RUN_DIR/download.log"
 STATUS_FILE="$RUN_DIR/download.status"
+if [ -n "$TASK_ID" ]; then
+    case "$TASK_ID" in *[!A-Fa-f0-9-]*) exit 1 ;; esac
+    LOG_FILE="$RUN_DIR/download.log.$TASK_ID"
+    STATUS_FILE="$RUN_DIR/download.status.$TASK_ID"
+fi
 TMP_DIR=""
 STAGE_DIR=""
 COMMITTED=0
 MAX_DOWNLOAD=$((16 * 1024 * 1024))
 MAX_EXPANDED=$((64 * 1024 * 1024))
 
-[ ! -L "$RUN_DIR" ] || exit 1
-if [ ! -d "$RUN_DIR" ]; then
-    mkdir -m 700 "$RUN_DIR" || exit 1
+prepare_run_dir() {
+    [ ! -L "$RUN_DIR" ] || return 1
+    [ -d "$RUN_DIR" ] || mkdir -m 700 "$RUN_DIR" || return 1
+    [ "$(ucode -e 'import { stat } from "fs"; let dir = stat(ARGV[0]); if (!dir) exit(1); print(dir.uid);' -- "$RUN_DIR")" = "$(id -u)" ] || return 1
+    chmod 700 "$RUN_DIR"
+}
+
+if [ "${1:-}" = "--prepare" ]; then
+    prepare_run_dir
+    exit $?
 fi
-[ "$(ucode -e 'import { stat } from "fs"; let dir = stat(ARGV[0]); if (!dir) exit(1); print(dir.uid);' -- "$RUN_DIR")" = "$(id -u)" ] || exit 1
-chmod 700 "$RUN_DIR" || exit 1
+
+prepare_run_dir || exit 1
 for state in download.log download.status download.lock; do
     [ ! -L "$RUN_DIR/$state" ] || exit 1
 done
@@ -31,16 +44,24 @@ done
 if [ "$LOCKED" = 0 ]; then
     # shellcheck disable=SC2016 # The child shell expands its own positional parameters.
     exec ucode -e '
-        import { open } from "fs";
+        import { open, writefile } from "fs";
         let lock = open(ARGV[0], "a", 0600);
-        if (!lock || !lock.lock("xn")) exit(1);
-        let rc = system(["/bin/sh", ARGV[1], "--locked", ARGV[2], ARGV[3], ARGV[4]]);
+        if (!lock) exit(1);
+        if (!lock.lock("xn")) {
+            if (ARGV[6]) writefile(ARGV[5] + "/download.status." + ARGV[6], "BUSY");
+            exit(1);
+        }
+        let rc = system(["/bin/sh", ARGV[1], "--locked", ARGV[2], ARGV[3], ARGV[4], ARGV[6]]);
         // Repair abrupt worker exits before releasing the parent lock.
         if (rc != 0)
-            system(["/bin/sh", "-c", "tmp=$(mktemp \"$1/status.XXXXXX\") && printf \"FAILED\\n\" > \"$tmp\" && mv -f \"$tmp\" \"$1/download.status\"", "sh", ARGV[5]]);
+            system(["/bin/sh", "-c", "tmp=$(mktemp \"$1/status.XXXXXX\") && printf \"FAILED\\n\" > \"$tmp\" && mv -f \"$tmp\" \"$1/download.status$2\"", "sh", ARGV[5], ARGV[6] ? "." + ARGV[6] : ""]);
         exit(rc);
-    ' -- "$RUN_DIR/download.lock" "$0" "$TARGET_DIR" "$DOWNLOAD_URL" "$TARGET_TYPE" "$RUN_DIR"
+    ' -- "$RUN_DIR/download.lock" "$0" "$TARGET_DIR" "$DOWNLOAD_URL" "$TARGET_TYPE" "$RUN_DIR" "$TASK_ID"
 fi
+# The exclusive lock means no active task record can be removed here.
+find "$RUN_DIR" -maxdepth 1 -type f -mtime +1 \
+    \( -name 'download.status.*' -o -name 'download.log.*' \) \
+    -exec rm -f {} \; 2>/dev/null || true
 : > "$LOG_FILE" || exit 1
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"; }
 set_status() {
@@ -132,7 +153,7 @@ case "$magic" in
         tar -tzf "$ARCHIVE_FILE" > "$TMP_DIR/names" 2>> "$LOG_FILE" &&
         tar -tvzf "$ARCHIVE_FILE" > "$TMP_DIR/types" 2>> "$LOG_FILE" || fail 'Invalid tar archive'
         # BusyBox displays hard links with regular-file mode and " -> target".
-        awk '(substr($0,1,1) != "-" && substr($0,1,1) != "d") || / -> / { exit 1 }' "$TMP_DIR/types" || fail 'Archive contains links or special files'
+        awk '(substr($0,1,1) != "-" && substr($0,1,1) != "d") || / -> | link to / { exit 1 }' "$TMP_DIR/types" || fail 'Archive contains links or special files'
         size_field=3
         format=tar ;;
     504b0304|504b0506)
@@ -141,6 +162,8 @@ case "$magic" in
         # BusyBox ash may otherwise select its built-in unzip, which lacks -Z.
         awk '
             NR == FNR { expected++; next }
+            # DOS attributes use seven characters; accept only regular files and directories.
+            ($3 == "fat" || $3 == "ntf") && $1 ~ /^[-d]r[w-][x-][a-][h-][s-]$/ { count++; next }
             length($1) == 10 {
                 if ($1 !~ /^[-d][rwxstST-]+$/) exit 1
                 count++
@@ -152,7 +175,7 @@ case "$magic" in
     *) fail 'Unsupported archive format' ;;
 esac
 awk '
-    $0 !~ "^[A-Za-z0-9._/-]+$" || substr($0,1,1) == "/" { exit 1 }
+    $0 ~ /[[:cntrl:]]/ || substr($0,1,1) == "/" { exit 1 }
     { n=split($0, parts, "/"); for (i=1;i<=n;i++) if (parts[i] == "..") exit 1; count++ }
     END { if (!count) exit 1 }
 ' "$TMP_DIR/names" || fail 'Unsafe archive member path'
@@ -167,9 +190,12 @@ fi
 find "$EXTRACT_DIR" ! -type d ! -type f > "$TMP_DIR/unsafe" || fail 'Cannot inspect extracted archive'
 [ ! -s "$TMP_DIR/unsafe" ] || fail 'Extracted archive contains links or special files'
 DEPLOY_SRC="$EXTRACT_DIR"
-if [ ! -f "$DEPLOY_SRC/index.html" ]; then
-    index=$(find "$EXTRACT_DIR" -maxdepth 3 -type f -name index.html | head -n 1)
-    [ -n "$index" ] || fail 'index.html missing from archive'
+if [ ! -f "$DEPLOY_SRC/index.html" ] && [ -f "$EXTRACT_DIR/dist/index.html" ]; then
+    DEPLOY_SRC="$EXTRACT_DIR/dist"
+elif [ ! -f "$DEPLOY_SRC/index.html" ]; then
+    find "$EXTRACT_DIR" -maxdepth 3 -type f -name index.html > "$TMP_DIR/indexes" || fail 'Cannot inspect dashboard entries'
+    [ "$(wc -l < "$TMP_DIR/indexes")" -eq 1 ] || fail 'Expected a single dashboard index.html'
+    IFS= read -r index < "$TMP_DIR/indexes" || fail 'Cannot read dashboard entry'
     DEPLOY_SRC=${index%/*}
 fi
 # Keep staging on the target filesystem for rename.
