@@ -333,21 +333,21 @@ return view.extend({
 			E('div', { 'style': 'margin-top: 16px;' }, [ download.button ])
 		]);
 
-		var httpsAlert = E('div', { 'class': 'alert-message warning', 'style': 'display: none; margin-bottom: 10px; justify-content: space-between; align-items: center;' }, [
-			E('div', {}, [
+		var httpsAlert = E('div', { 'class': 'alert-message warning', 'style': 'display: none; margin-bottom: 10px; flex-wrap: wrap; gap: 8px; align-items: center;' }, [
+			E('div', { 'style': 'flex: 1 1 20em; min-width: 0;' }, [
 				E('strong', {}, _('HTTPS access detected:') + ' '),
 				E('span', {}, _('Modern browsers may block HTTP iframe resources under HTTPS. If the dashboard fails to display, open it in a new tab.'))
 			]),
-			E('a', { 'href': '#', 'target': '_blank', 'class': 'cbi-button cbi-button-action', 'style': 'white-space: nowrap; margin-left: 10px;' }, _('Open in New Tab'))
+			E('a', { 'href': '#', 'target': '_blank', 'class': 'cbi-button cbi-button-action', 'style': 'white-space: nowrap; margin-left: auto;' }, _('Open in New Tab'))
 		]);
 
 		var servicePortLabel = E('span', { 'class': 'daeu_port_label' }, profile.defaultPort);
-		var serviceStopAlert = E('div', { 'class': 'alert-message warning', 'style': 'display: none; margin-bottom: 10px; justify-content: space-between; align-items: center;' }, [
-			E('div', {}, [
+		var serviceStopAlert = E('div', { 'class': 'alert-message warning', 'style': 'display: none; margin-bottom: 10px; flex-wrap: wrap; gap: 8px; align-items: center;' }, [
+			E('div', { 'style': 'flex: 1 1 20em; min-width: 0;' }, [
 				E('strong', {}, _('Service is currently not running:') + ' '),
 				E('span', {}, [ _('Dashboard API port ('), servicePortLabel, _(') is not listening. Start the service to display data.') ])
 			]),
-			E('a', { 'href': L.url('admin/services/daeuniverse/global'), 'class': 'cbi-button cbi-button-action', 'style': 'white-space: nowrap; margin-left: 10px;' }, _('Open Global Settings'))
+			E('a', { 'href': L.url('admin/services/daeuniverse/global'), 'class': 'cbi-button cbi-button-action', 'style': 'white-space: nowrap; margin-left: auto;' }, _('Open Global Settings'))
 		]);
 
 		var statusServicePill = E('span', { 'class': 'label success' }, coreTag + ' ' + _('Running'));
