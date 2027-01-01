@@ -6,21 +6,51 @@ set -eu
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Serve the same two pages that GitHub returns, without network access.
+# Simulate API pagination, missing uploads and HTML fallback without networking.
 curl() {
-    while [ "$1" != -o ]; do shift; done
-    case "$3" in
+    while [ "$1" != -D ]; do shift; done
+    : > "$2"
+    case "$5" in
+        */repos/Zakkaus/doona/releases*page=1)
+            case "${api:-}" in
+                broken) echo "not JSON" > "$4"; return 0 ;;
+                ok) ;;
+                *) return 1 ;;
+            esac
+            echo 'Link: <page-2>; rel="next"' > "$2"
+            echo '[{"draft":false,"assets":[{"state":"uploaded","browser_download_url":"https://github.com/Zakkaus/doona/releases/download/v1.0.0/doona-1.0.0.tar.gz"}]}]' > "$4" ;;
+        */repos/Zakkaus/doona/releases*page=2)
+            cat > "$4" <<'JSON'
+[
+  {"draft":true,"assets":[{"state":"uploaded","browser_download_url":"https://github.com/Zakkaus/doona/releases/download/v9.0.0/doona-9.0.0.tar.gz"}]},
+  {"draft":false,"assets":[
+    {"state":"starter","browser_download_url":"https://github.com/Zakkaus/doona/releases/download/v3.0.0/doona-3.0.0.tar.gz"},
+    {"state":"uploaded","browser_download_url":"https://github.com/Zakkaus/doona/releases/download/v2.0.0/doona-2.0.0.tar.gz"},
+    {"state":"uploaded","browser_download_url":"https://github.com/Zakkaus/doona/releases/download/v2.0.0/doona-lite-1.0.0.tar.gz"},
+    {"state":"uploaded","browser_download_url":"https://example.org/Zakkaus/doona/releases/download/v5.0.0/doona-5.0.0.tar.gz"}]},
+  {"draft":false,"assets":[{"state":"uploaded","browser_download_url":"https://github.com/Zakkaus/doona/releases/download/v1.5.0/doona-lite-1.5.0.tar.gz"}]}
+]
+JSON
+            ;;
         */releases)
-            for tag in $tags; do
-                printf '<include-fragment src="https://github.com/Zakkaus/doona/releases/expanded_assets/%s">\n' "$tag"
-            done > "$2" ;;
+            [ "${api:-}" != ok ] || return 1
+            fragments "$tags" > "$4"
+            if [ -n "${second:-}" ]; then echo '<a rel="next">' >> "$4"; fi ;;
+        */releases?page=2) fragments "$second" > "$4" ;;
         */releases/expanded_assets/*)
-            tag=${3##*/}
+            tag=${5##*/}
             for name in doona doona-lite doona-fonts doona-precompressed; do
+                [ "$tag/$name" != "${missing:-}" ] || continue
                 printf '<a href="/Zakkaus/doona/releases/download/%s/%s-%s.tar.gz">\n' "$tag" "$name" "${tag#v}"
-            done > "$2" ;;
+            done > "$4" ;;
         *) return 1 ;;
     esac
+}
+
+fragments() {
+    for item in $1; do
+        printf '<include-fragment src="https://github.com/Zakkaus/doona/releases/expanded_assets/%s">\n' "$item"
+    done
 }
 
 check() {
@@ -42,4 +72,32 @@ if doona_release_url doona "" "$work" >/dev/null 2>&1; then
     echo "Expected invalid release tags to be rejected" >&2
     exit 1
 fi
+check "v0.1.0-rc9 v0.1.0-rc10" v0.1.0-rc10
+check "v0.1.0-alpha9 v0.1.0-alpha10" v0.1.0-alpha10
+check "0.1.0-beta9 0.1.0-beta20 0.1.0-beta.18" 0.1.0-beta20
+check "v0.1.0-rc.100 v0.1.0-rc99" v0.1.0-rc.100
+second="v0.1.0-rc.11"
+missing="v0.1.0-rc.11/doona-lite"
+check "v0.1.0-rc.10" v0.1.0-rc.11
+check "v0.1.0-rc.10" v0.1.0-rc.10 doona-lite
+api=broken
+check "v0.1.0-rc.10" v0.1.0-rc.11 2>/dev/null
+if command -v jsonfilter >/dev/null || command -v jq >/dev/null; then
+    api=ok
+    check "" v2.0.0
+    check "" v1.5.0 doona-lite https://ghfast.top/
+fi
+
+mkdir -p "$work/old/assets" "$work/new/assets"
+echo 'versionText:"v0.1.0-rc.10"' > "$work/old/assets/index-old.js"
+install_tag() {
+    doona_check_update "https://github.com/Zakkaus/doona/releases/download/$1/doona-${1#v}.tar.gz" "$work/old" "$work/new"
+}
+if install_tag v0.1.0-rc.9 2>/dev/null; then echo "Allowed downgrade" >&2; exit 1; fi
+install_tag v0.1.0-rc.10
+[ "$(doona_installed_tag "$work/new")" = v0.1.0-rc.10 ]
+if install_tag v0.2.0 2>/dev/null; then echo "Allowed mismatched archive" >&2; exit 1; fi
+mkdir "$work/fresh"
+doona_check_update "https://github.com/Zakkaus/doona/releases/download/v1.0.0/doona-1.0.0.tar.gz" "$work/new" "$work/fresh"
+[ "$(doona_installed_tag "$work/fresh")" = v1.0.0 ]
 echo "Doona release selection tests passed"
